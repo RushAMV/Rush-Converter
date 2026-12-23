@@ -1,0 +1,25 @@
+﻿.env
+.venv/
+__pycache__/
+*.pyc
+webapp_url.txt
+temp/
+downloads/
+
+# Local logs and test audio
+*.log
+test_audio.m4a
+
+# Local backups
+bot_backup.py
+bot_backup_before_webapp.py
+
+# Accidental duplicate requirements files
+.requirements
+.requirements.txt
+
+# Local frontend backups
+webapp/*_before_*.js
+webapp/*_before_*.html
+webapp/*_before_*.css
+webapp/*.bak
