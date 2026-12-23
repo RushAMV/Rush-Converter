@@ -146,16 +146,35 @@ function showJob(show) {
 function drawJob(job) {
     const failed = job.status === "failed";
     const finished = failed || job.status === "sent";
+    const readyToDownload = job.status === "sent" && job.download_url;
 
     Stage.set(job.status, job.percent);
     setText("job-title", job.title);
-    setText("job-detail", failed ? job.error : DETAILS[job.status]);
+
+    setText(
+        "job-detail",
+        failed ? job.error : readyToDownload
+            ? "Your MP3 is ready to download."
+            : DETAILS[job.status]
+    );
+
     $("job-detail").classList.toggle("error", failed);
     $("job-progress").setAttribute("aria-valuenow", job.percent || 0);
 
     $("job-action").hidden = !finished;
-    setText("job-action", failed ? "Try again" : "Convert another");
+
+    setText(
+        "job-action",
+        failed ? "Try again" : readyToDownload
+            ? "Download MP3"
+            : "Convert another"
+    );
+
     $("job-action").dataset.retry = failed;
+    $("job-action").dataset.download = readyToDownload
+        ? job.download_url
+        : "";
+
     showJob(true);
 }
 
@@ -211,10 +230,27 @@ function resetJob() {
 }
 
 $("job-action").addEventListener("click", () => {
-    const retry = $("job-action").dataset.retry === "true";
+    const button = $("job-action");
+    const retry = button.dataset.retry === "true";
+    const downloadUrl = button.dataset.download;
+
+    if (downloadUrl) {
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = "Rush-Converter.mp3";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        return;
+    }
+
     resetJob();
-    if (retry && isYouTubeUrl(urlInput.value.trim())) form.requestSubmit();
-    else urlInput.focus({ preventScroll: true });
+
+    if (retry && isYouTubeUrl(urlInput.value.trim())) {
+        form.requestSubmit();
+    } else {
+        urlInput.focus({ preventScroll: true });
+    }
 });
 
 // ---------------------------------------------------------------- Files
@@ -376,7 +412,3 @@ document.querySelectorAll('input[name="theme"]').forEach(input => input.addEvent
 applyTheme(document.documentElement.dataset.theme);
 showView();
 loadFiles();
-if (RushAPI.autoStart && !inTelegram) {
-    urlInput.value = "https://youtu.be/sample-link";
-    runJob(urlInput.value);
-}
