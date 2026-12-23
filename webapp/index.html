@@ -1,265 +1,159 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#080812">
-    <title>Rush Converter - Audio Studio</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#eef0f8">
+    <title>Rush Converter</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400..700&family=Kantumruy+Pro:wght@400..700&display=swap">
+    <link rel="stylesheet" href="style.css?v=5">
 
-    <link rel="stylesheet" href="style.css">
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script>
+        // Set the theme before the first paint so the page never flashes.
+        (function () {
+            var saved = null;
+            try { saved = localStorage.getItem("rush-theme"); } catch (e) {}
+            var tg = window.Telegram && window.Telegram.WebApp;
+            var inTelegram = tg && tg.platform !== "unknown";
+            var system = inTelegram ? tg.colorScheme
+                : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+            document.documentElement.dataset.theme = saved || system;
+        })();
+    </script>
 </head>
 <body>
 
-    <div class="background-effects">
-        <div class="ambient ambient-one"></div>
-        <div class="ambient ambient-two"></div>
-        <div class="grid-overlay"></div>
-    </div>
-
-    <main class="app">
-
-        <!-- HEADER -->
-        <header class="topbar">
-            <div class="brand">
-                <div class="brand-icon">
-    <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+    <svg hidden>
         <defs>
-            <linearGradient id="rushLogo" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#B477FF"/>
-                <stop offset="100%" stop-color="#35CFFF"/>
-            </linearGradient>
+            <symbol id="i-convert" viewBox="0 0 24 24"><path d="M4 10v4M8 6.5v11M12 3.500v17M16 7.500v9M20 10v4"/></symbol>
+            <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.900L4 8.500M4 4v4.500h4.500M12 7.500V12l3 2"/></symbol>
+            <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7.500h8M18 7.500h2M4 16.500h2M12 16.500h8"/><circle cx="15" cy="7.5" r="2.5"/><circle cx="9" cy="16.5" r="2.5"/></symbol>
         </defs>
-        <path d="M20 82V18H53C74 18 85 29 85 47C85 61 77 70 63 74L88 82H61L40 64V82H20ZM40 35V52H53C61 52 66 49 66 43C66 37 61 35 53 35H40Z" fill="url(#rushLogo)"/>
-        <path d="M72 10L92 20L76 30Z" fill="#35CFFF"/>
     </svg>
-</div>
-                <div class="brand-copy">
-                    <h1>RUSH<span> CONVERTER</span></h1>
-                    <p>PERSONAL AUDIO STUDIO</p>
-                </div>
-            </div>
 
-            <div class="connection-status">
-                <span class="status-dot"></span>
-                <span>ONLINE</span>
-            </div>
-        </header>
+    <canvas id="heatwave" aria-hidden="true"></canvas>
 
-        <!-- HERO -->
-        <section class="hero">
+    <header class="masthead">
+        <h1 class="wordmark">
+            <svg viewBox="15 5 82 82" aria-hidden="true">
+                <path fill-rule="evenodd" d="M20 82V18H53C74 18 85 29 85 47C85 61 77 70 63 74L88 82H61L40 64V82H20ZM40 35V52H53C61 52 66 49 66 43C66 37 61 35 53 35H40Z"/>
+                <path d="M72 10L92 20L76 30Z"/>
+            </svg>
+            Rush Converter
+        </h1>
+        <p class="sample-note" id="sample-note" hidden>Sample data. Progress and history are not connected yet.</p>
+    </header>
 
-            <div class="hero-copy">
-                <div class="eyebrow">
-                    <span class="eyebrow-line"></span>
-                    YOUR AUDIO. YOUR SPEED.
-                </div>
+    <nav class="tabs glass slider" aria-label="Main">
+        <span class="thumb"></span>
+        <a href="#convert"><svg aria-hidden="true"><use href="#i-convert"/></svg>Convert</a>
+        <a href="#history"><svg aria-hidden="true"><use href="#i-history"/></svg>History</a>
+        <a href="#settings"><svg aria-hidden="true"><use href="#i-settings"/></svg>Settings</a>
+    </nav>
 
-                <h2>
-                    Sound<br>
-                    <span class="gradient-text">unlimited.</span>
-                </h2>
+    <main>
+        <!-- CONVERT -->
+        <section class="view view-convert" id="view-convert" aria-label="Convert">
+            <section class="panel glass player" aria-label="New conversion">
+                <canvas id="stage" aria-hidden="true"></canvas>
+                <div class="visually-hidden" id="job-progress" role="progressbar" aria-label="Conversion progress" aria-valuemin="0" aria-valuemax="100" hidden></div>
 
-                <p>
-                    Your personal space to turn YouTube audio
-                    into audio you can take anywhere.
-                </p>
-            </div>
-
-            <!-- AUDIO VISUALIZER -->
-            <div class="visualizer" aria-hidden="true">
-                <div class="visualizer-glow"></div>
-
-                <div class="visualizer-orbit orbit-one"></div>
-                <div class="visualizer-orbit orbit-two"></div>
-
-                <div class="visualizer-core">
-                    <div class="core-ring"></div>
-                    <div class="core-icon">R</div>
-                </div>
-
-                <div class="sound-bars">
-                    <span></span><span></span><span></span>
-                    <span></span><span></span><span></span>
-                    <span></span><span></span><span></span>
-                    <span></span><span></span><span></span>
-                    <span></span><span></span><span></span>
-                    <span></span><span></span><span></span>
-                    <span></span><span></span><span></span>
-                </div>
-
-                <div class="visualizer-label">AUDIO ENGINE <span>01</span></div>
-            </div>
-
-            <div class="hero-footer">
-                <div class="hero-stat">
-                    <span class="stat-value">MP3</span>
-                    <span class="stat-label">OUTPUT FORMAT</span>
-                </div>
-
-                <div class="stat-divider"></div>
-
-                <div class="hero-stat">
-                    <span class="stat-value">128</span>
-                    <span class="stat-label">KBPS QUALITY</span>
-                </div>
-
-                <div class="stat-divider"></div>
-
-                <div class="hero-stat">
-                    <span class="stat-value">15<span class="stat-unit">MIN</span></span>
-                    <span class="stat-label">MAX LENGTH</span>
-                </div>
-            </div>
-        </section>
-
-        <!-- CONVERTER -->
-        <section class="converter card">
-
-            <div class="card-topline">
-                <span class="eyebrow">01 / CONVERSION STUDIO</span>
-                <span class="card-indicator">READY</span>
-            </div>
-
-            <div class="section-heading">
-                <div>
-                    <h3>Convert <span>audio.</span></h3>
-                    <p>Drop a YouTube link. Get your MP3.</p>
-                </div>
-
-                <div class="converter-icon">&#8594;</div>
-            </div>
-
-            <label for="youtube-url">SOURCE URL</label>
-
-            <div class="input-wrap">
-                <div class="input-icon">&#8594;</div>
-
-                <input
-                    id="youtube-url"
-                    type="url"
-                    placeholder="Paste YouTube link here..."
-                    autocomplete="off"
-                    spellcheck="false"
-                >
-
-                <button id="paste-btn" class="paste-btn" type="button">
-                    PASTE
-                </button>
-            </div>
-
-            <div class="helper">
-                <span><i class="helper-dot"></i> MP3 &#183; 128 KBPS</span>
-                <span>MAX 15 MINUTES</span>
-            </div>
-
-            <button id="convert-btn" class="convert-btn" type="button">
-                <span class="button-icon">R</span>
-                <span class="button-label">Start conversion</span>
-                <span class="button-arrow">&#8594;</span>
-            </button>
-
-            <!-- STATUS / PROGRESS -->
-            <div id="progress-area" class="progress-area hidden">
-                <div class="progress-top">
-                    <div class="progress-status">
-                        <span class="progress-pulse"></span>
-                        <span id="progress-label">Preparing audio...</span>
+                <!-- Shown while a job runs -->
+                <div class="fold" id="job-fold" inert>
+                    <div>
+                        <div class="job">
+                            <p class="job-title" id="job-title"></p>
+                            <p class="job-detail" id="job-detail" role="status"></p>
+                            <button class="quiet" id="job-action" type="button" hidden></button>
+                        </div>
                     </div>
-                    <span class="loader"></span>
                 </div>
 
-                <div class="progress-track">
-                    <div class="progress-fill"></div>
+                <!-- Shown when ready for a link -->
+                <div class="fold open" id="form-fold">
+                    <div>
+                        <form id="convert-form" novalidate>
+                            <label for="youtube-url">YouTube link</label>
+                            <div class="field" id="url-field">
+                                <input id="youtube-url" type="url" inputmode="url" placeholder="https://youtu.be/..." autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="url-message">
+                                <button id="paste-btn" type="button">Paste</button>
+                            </div>
+                            <p class="field-message" id="url-message" role="status">MP3, 128 kbps, up to 15 minutes</p>
+                            <button class="primary" id="convert-btn" type="submit">Convert to MP3</button>
+                        </form>
+                    </div>
                 </div>
+            </section>
 
-                <p id="progress-message">Connecting to Rush Converter.</p>
-            </div>
-
-            <div class="converter-bottom">
-                <span>SECURE PERSONAL CONVERSION</span>
-                <span>POWERED BY RUSH CONVERTER</span>
-            </div>
-        </section>
-
-        <!-- NAVIGATION SHORTCUTS -->
-        <section class="quick-actions">
-            <button class="action-card active" data-page="home" type="button">
-                <span class="action-icon">&#8962;</span>
-                <small>Home</small>
-            </button>
-
-            <button class="action-card" data-page="history" type="button">
-                <span class="action-icon">&#8962;</span>
-                <small>History</small>
-            </button>
-
-            <button class="action-card" data-page="settings" type="button">
-                <span class="action-icon">&#8962;</span>
-                <small>Settings</small>
-            </button>
+            <section class="panel glass" aria-labelledby="recent-head">
+                <div class="panel-head">
+                    <h2 id="recent-head">Recent files</h2>
+                    <a href="#history">See all</a>
+                </div>
+                <ul class="files" id="recent-list"></ul>
+            </section>
         </section>
 
         <!-- HISTORY -->
-        <section class="recent">
-
-            <div class="recent-heading">
-                <div>
-                    <span class="eyebrow">02 / YOUR COLLECTION</span>
-                    <h3>Recent activity</h3>
-                </div>
-
-                <button id="view-all" class="text-button" type="button">
-                    VIEW ALL <span>ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â€</span>
-                </button>
-            </div>
-
-            <div id="history-list" class="history-list">
-                <div class="empty-state">
-                    <div class="empty-visual">
-                        <div class="empty-ring"></div>
-                        <div class="empty-icon">R</div>
+        <section class="view" id="view-history" aria-labelledby="history-head" hidden>
+            <div class="panel glass">
+                <div class="panel-head"><h2 id="history-head">History</h2></div>
+                <div class="filters">
+                    <label class="visually-hidden" for="history-search">Search by title</label>
+                    <div class="field"><input id="history-search" type="search" placeholder="Search by title" autocomplete="off"></div>
+                    <div class="choice slider" role="radiogroup" aria-label="Show">
+                        <span class="thumb"></span>
+                        <label><input type="radio" name="status" value="all" checked><span>All</span></label>
+                        <label><input type="radio" name="status" value="sent"><span>Sent</span></label>
+                        <label><input type="radio" name="status" value="failed"><span>Failed</span></label>
                     </div>
-
-                    <p>Your library is waiting.</p>
-                    <span>Converted tracks will appear here.</span>
                 </div>
+                <ul class="files" id="history-list"></ul>
             </div>
         </section>
 
-        <!-- FOOTER -->
-        <footer>
-            <div class="footer-line"></div>
-            <p>BUILT FOR SPEED. MADE FOR YOU. <span>&#10022;</span></p>
-            <span class="footer-version">RUSH CONVERTER / V1.0</span>
-        </footer>
+        <!-- SETTINGS -->
+        <section class="view" id="view-settings" aria-labelledby="settings-head" hidden>
+            <div class="panel glass">
+                <div class="panel-head"><h2 id="settings-head">Settings</h2></div>
 
+                <div class="setting">
+                    <h3 id="theme-head">Appearance</h3>
+                    <div class="choice slider" role="radiogroup" aria-labelledby="theme-head">
+                        <span class="thumb"></span>
+                        <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+                        <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+                    </div>
+                </div>
+
+                <div class="setting">
+                    <div>
+                        <h3 id="quality-head">Audio quality</h3>
+                        <p>The bot only makes 128 kbps files for now.</p>
+                    </div>
+                    <div class="choice slider" role="radiogroup" aria-labelledby="quality-head">
+                        <span class="thumb"></span>
+                        <label><input type="radio" name="quality" value="128" checked><span>128</span></label>
+                        <label><input type="radio" name="quality" value="192" disabled><span>192</span></label>
+                        <label><input type="radio" name="quality" value="320" disabled><span>320</span></label>
+                    </div>
+                </div>
+
+                <dl class="limits">
+                    <div><dt>Longest video</dt><dd>15 minutes</dd></div>
+                    <div><dt>Largest file</dt><dd>45 MB</dd></div>
+                </dl>
+            </div>
+        </section>
     </main>
 
-    <!-- BOTTOM NAVIGATION -->
-    <nav class="bottom-nav">
-        <button class="nav-item active" data-page="home" type="button">
-            <span>&#8962;</span>
-            HOME
-        </button>
-
-        <button class="nav-item" data-page="history" type="button">
-            <span>&#8962;</span>
-            HISTORY
-        </button>
-
-        <button class="nav-item" data-page="settings" type="button">
-            <span>&#8962;</span>
-            SETTINGS
-        </button>
-    </nav>
-
-    <script src="app.js?v=2"></script>
+    <script src="api.js?v=5"></script>
+    <script src="heatwave.js?v=5"></script>
+    <script src="motion.js?v=5"></script>
+    <script src="app.js?v=5"></script>
 </body>
 </html>
-
-

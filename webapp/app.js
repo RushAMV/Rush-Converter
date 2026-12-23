@@ -1,281 +1,377 @@
-// =====================================
-// MUSICBOTS â€” MINI APP CONTROLLER
-// =====================================
+const $ = id => document.getElementById(id);
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// The Telegram script also creates this object in a normal browser,
+// so check the platform to know whether we are really inside Telegram.
 const tg = window.Telegram?.WebApp;
+const inTelegram = Boolean(tg) && tg.platform !== "unknown";
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const GLIDE = "cubic-bezier(.22, 1, .36, 1)";
 
-if (tg) {
+if (inTelegram) {
     tg.ready();
     tg.expand();
+}
 
-    try {
-        tg.setHeaderColor("#080812");
-        tg.setBackgroundColor("#080812");
-    } catch (error) {
-        console.log("Telegram theme settings unavailable.");
+$("sample-note").hidden = !RushAPI.SAMPLE;
+
+// ---------------------------------------------------------------- Sliding highlight
+// Used by the navbar and every group of choices.
+
+function placeThumb(slider) {
+    const active = slider.querySelector('[aria-current="page"], label:has(input:checked)');
+    if (!active || !active.offsetWidth) return;
+    const thumb = slider.querySelector(".thumb");
+    thumb.style.width = `${active.offsetWidth}px`;
+    thumb.style.transform = `translateX(${active.offsetLeft}px)`;
+    if (!slider.classList.contains("ready")) {
+        thumb.getBoundingClientRect();
+        slider.classList.add("ready");
     }
 }
 
-// =====================================
-// ELEMENTS
-// =====================================
+const thumbWatcher = new ResizeObserver(entries => entries.forEach(e => placeThumb(e.target)));
+document.querySelectorAll(".slider").forEach(slider => {
+    thumbWatcher.observe(slider);
+    slider.addEventListener("change", () => placeThumb(slider));
+});
 
-const urlInput = document.getElementById("youtube-url");
-const convertBtn = document.getElementById("convert-btn");
-const pasteBtn = document.getElementById("paste-btn");
+// ---------------------------------------------------------------- Tabs
 
-const progressArea = document.getElementById("progress-area");
-const progressLabel = document.getElementById("progress-label");
-const progressMessage = document.getElementById("progress-message");
+const views = ["convert", "history", "settings"];
+let currentView = null;
 
-const buttonLabel = convertBtn.querySelector(".button-label");
+function showView() {
+    const name = views.includes(location.hash.slice(1)) ? location.hash.slice(1) : "convert";
+    if (name === currentView) return;
+    const direction = views.indexOf(name) - views.indexOf(currentView);
 
-// =====================================
-// YOUTUBE URL VALIDATION
-// =====================================
+    views.forEach(view => { $(`view-${view}`).hidden = view !== name; });
+    document.querySelectorAll(".tabs a").forEach(link => {
+        if (link.hash === `#${name}`) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+    });
+    placeThumb(document.querySelector(".tabs"));
+    window.scrollTo(0, 0);
+
+    if (currentView && !reducedMotion.matches) {
+        $(`view-${name}`).animate(
+            [{ transform: `translateX(${Math.sign(direction) * 36}px)` }, { transform: "none" }],
+            { duration: 420, easing: GLIDE }
+        );
+    }
+    currentView = name;
+    Stage.wake();
+}
+
+window.addEventListener("hashchange", showView);
+
+// ---------------------------------------------------------------- Link field
+
+const form = $("convert-form");
+const urlInput = $("youtube-url");
+const defaultMessage = $("url-message").textContent;
+
+function setMessage(text = defaultMessage, isError = false) {
+    $("url-message").textContent = text;
+    $("url-field").classList.toggle("invalid", isError);
+    $("url-message").classList.toggle("error", isError);
+    urlInput.setAttribute("aria-invalid", String(isError));
+}
 
 function isYouTubeUrl(value) {
     try {
-        const url = new URL(value);
-        const host = url.hostname.toLowerCase();
-
-        return (
-            host === "youtu.be" ||
-            host === "youtube.com" ||
-            host.endsWith(".youtube.com")
-        );
+        const { protocol, hostname } = new URL(value);
+        const host = hostname.toLowerCase();
+        return /^https?:$/.test(protocol) &&
+            (host === "youtu.be" || host === "youtube.com" || host.endsWith(".youtube.com"));
     } catch {
         return false;
     }
 }
 
-// =====================================
-// STATUS DISPLAY
-// =====================================
+urlInput.addEventListener("input", () => setMessage());
 
-function showStatus(title, message, type = "normal") {
-    progressArea.classList.remove("hidden");
-
-    progressLabel.textContent = title;
-    progressMessage.textContent = message;
-
-    progressArea.dataset.status = type;
-}
-
-function hideStatus() {
-    progressArea.classList.add("hidden");
-    delete progressArea.dataset.status;
-}
-
-// =====================================
-// PASTE BUTTON
-// =====================================
-
-pasteBtn.addEventListener("click", async () => {
+$("paste-btn").addEventListener("click", async () => {
     try {
-        const text = await navigator.clipboard.readText();
-
+        const text = (await navigator.clipboard.readText()).trim();
         if (!text) {
-            showStatus(
-                "Clipboard empty",
-                "Copy a YouTube link first.",
-                "error"
-            );
+            setMessage("Nothing is copied yet. Copy a YouTube link first.", true);
             return;
         }
-
-        urlInput.value = text.trim();
+        urlInput.value = text;
+        if (isYouTubeUrl(text)) setMessage("Link pasted.");
+        else setMessage("That isn't a YouTube link. Copy one from YouTube and paste again.", true);
+    } catch {
         urlInput.focus();
-
-        showStatus(
-            "Link pasted",
-            "Your YouTube link is ready.",
-            "success"
-        );
-
-    } catch (error) {
-        urlInput.focus();
-
-        showStatus(
-            "Manual paste required",
-            "Tap and hold the input field, then choose Paste.",
-            "error"
-        );
+        setMessage("Paste is blocked here. Hold the field and choose Paste.", true);
     }
 });
 
-// =====================================
-// INPUT INTERACTIONS
-// =====================================
-
-urlInput.addEventListener("input", () => {
-    if (!progressArea.classList.contains("hidden")) {
-        hideStatus();
-    }
-});
-
-urlInput.addEventListener("keydown", event => {
-    if (event.key === "Enter") {
-        convertBtn.click();
-    }
-});
-
-// =====================================
-// CONVERT BUTTON
-// =====================================
-
-convertBtn.addEventListener("click", () => {
+form.addEventListener("submit", event => {
+    event.preventDefault();
     const url = urlInput.value.trim();
 
-    if (!url) {
-        showStatus("Link required", "Paste a YouTube link before starting.", "error");
+    if (!url || !isYouTubeUrl(url)) {
+        setMessage(url ? "Use a link from youtu.be or youtube.com." : "Paste a YouTube link first.", true);
         urlInput.focus();
         return;
     }
 
-    if (!isYouTubeUrl(url)) {
-        showStatus("Invalid YouTube link", "Check your URL and try again.", "error");
-        urlInput.focus();
-        return;
-    }
+    if (inTelegram && RushAPI.SAMPLE) sendToBot(url);
+    else runJob(url);
+});
 
-    if (!tg) {
-        showStatus("Telegram required", "Open Rush Converter inside Telegram to convert audio.", "error");
-        return;
-    }
+// ---------------------------------------------------------------- Running job
 
-    convertBtn.disabled = true;
-    pasteBtn.disabled = true;
-    buttonLabel.textContent = "Link sent";
+const DETAILS = {
+    received: "Checking the video",
+    downloading: "Downloading the audio",
+    converting: "Converting to MP3",
+    sent: "Sent to your Telegram chat"
+};
 
-    showStatus(
-        "Link sent successfully",
-        "Your audio is being processed. Check your Telegram chat for the MP3.",
-        "success"
-    );
+function setText(id, text) {
+    if ($(id).textContent !== text) $(id).textContent = text;
+}
 
+// Swaps the form and the job text, and keeps the hidden one out of reach.
+function showJob(show) {
+    $("job-fold").classList.toggle("open", show);
+    $("form-fold").classList.toggle("open", !show);
+    $("job-fold").inert = !show;
+    $("form-fold").inert = show;
+    $("job-progress").hidden = !show;
+}
+
+function drawJob(job) {
+    const failed = job.status === "failed";
+    const finished = failed || job.status === "sent";
+
+    Stage.set(job.status, job.percent);
+    setText("job-title", job.title);
+    setText("job-detail", failed ? job.error : DETAILS[job.status]);
+    $("job-detail").classList.toggle("error", failed);
+    $("job-progress").setAttribute("aria-valuenow", job.percent || 0);
+
+    $("job-action").hidden = !finished;
+    setText("job-action", failed ? "Try again" : "Convert another");
+    $("job-action").dataset.retry = failed;
+    showJob(true);
+}
+
+// Today the bot receives links through sendData, which closes this page.
+// The short animation plays first, then the link goes out.
+async function sendToBot(url) {
+    Heatwave.pulse();
+    drawJob({ title: "Sending your link", status: "received", percent: 0 });
+    setText("job-detail", "The MP3 will arrive in this chat");
+    await wait(reducedMotion.matches ? 0 : 700);
     try {
         tg.sendData(JSON.stringify({ url }));
-    } catch (error) {
-        convertBtn.disabled = false;
-        pasteBtn.disabled = false;
-        buttonLabel.textContent = "Start conversion";
-
-        showStatus(
-            "Could not send link",
-            "Close the app and open Rush Converter again.",
-            "error"
-        );
-    }
-});
-// =====================================
-// NAVIGATION
-// =====================================
-
-const navButtons = document.querySelectorAll("[data-page]");
-
-function changePage(page) {
-    navButtons.forEach(button => {
-        button.classList.toggle(
-            "active",
-            button.dataset.page === page
-        );
-    });
-
-    if (page === "history") {
-        document.querySelector(".recent").scrollIntoView({
-            behavior: "smooth",
-            block: "start"
-        });
-
-    } else if (page === "settings") {
-        showStatus(
-            "Settings",
-            "More customization options are coming soon.",
-            "normal"
-        );
-
-        document.querySelector(".converter").scrollIntoView({
-            behavior: "smooth",
-            block: "center"
-        });
-
-    } else {
-        window.scrollTo({
-            top: 0,
-            behavior: "smooth"
-        });
+        Stage.set("sent");
+        setText("job-title", "Link sent");
+    } catch {
+        drawJob({ title: "Link not sent", status: "failed", error: "Close this page and open it again from the bot's button." });
     }
 }
 
-navButtons.forEach(button => {
-    button.addEventListener("click", () => {
-        changePage(button.dataset.page);
-    });
-});
+async function runJob(url) {
+    setMessage();
+    Heatwave.pulse();
+    try {
+        const { id } = await RushAPI.startJob(url);
+        let job;
+        do {
+            job = await RushAPI.getJob(id);
+            drawJob(job);
+            if (job.status === "sent" || job.status === "failed") break;
+            await wait(400);
+        } while (true);
 
-document.getElementById("view-all").addEventListener("click", () => {
-    changePage("history");
-});
-
-// =====================================
-// BUTTON PRESS FEEDBACK
-// =====================================
-
-const interactiveElements = document.querySelectorAll(
-    "button, .input-wrap"
-);
-
-interactiveElements.forEach(element => {
-
-    element.addEventListener("pointerdown", () => {
-        if (element.matches(":disabled")) return;
-
-        element.classList.remove("pop-feedback");
-        element.classList.add("is-pressed");
-    });
-
-    const release = () => {
-        element.classList.remove("is-pressed");
-
-        if (element.matches(":disabled")) return;
-
-        element.classList.remove("pop-feedback");
-
-        void element.offsetWidth;
-
-        element.classList.add("pop-feedback");
-    };
-
-    element.addEventListener("pointerup", release);
-
-    element.addEventListener("pointercancel", () => {
-        element.classList.remove("is-pressed");
-    });
-
-    element.addEventListener("pointerleave", () => {
-        element.classList.remove("is-pressed");
-    });
-
-    element.addEventListener("animationend", event => {
-        if (event.animationName === "popFeedback") {
-            element.classList.remove("pop-feedback");
+        if (job.status === "sent") {
+            Heatwave.pulse();
+            urlInput.value = "";
+            await wait(reducedMotion.matches ? 0 : 600);
+            await loadFiles(id);
         }
-    });
+    } catch {
+        drawJob({ title: "Connection lost", status: "failed", error: "The bot did not answer. Check your connection and try again." });
+    }
+}
+
+function resetJob() {
+    Stage.set("idle");
+    showJob(false);
+}
+
+$("job-action").addEventListener("click", () => {
+    const retry = $("job-action").dataset.retry === "true";
+    resetJob();
+    if (retry && isYouTubeUrl(urlInput.value.trim())) form.requestSubmit();
+    else urlInput.focus({ preventScroll: true });
 });
 
-// =====================================
-// APP ENTRANCE
-// =====================================
+// ---------------------------------------------------------------- Files
 
-function startInterface() {
-    document.querySelector(".app").classList.add("app-ready");
+let files = [];
+
+function formatDate(iso) {
+    const date = new Date(iso);
+    const midnight = new Date().setHours(0, 0, 0, 0);
+    const time = date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    if (date >= midnight) return `Today, ${time}`;
+    if (date >= midnight - 864e5) return `Yesterday, ${time}`;
+    return date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
-if (document.readyState === "loading") {
-    window.addEventListener("DOMContentLoaded", startInterface);
-} else {
-    startInterface();
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
 }
 
-console.log("Rush Converter interface initialized.");
+// Each title always gets the same little cover, so files are easy to spot.
+function cover(file) {
+    let seed = 7;
+    for (const letter of file.title) seed = (seed * 31 + letter.codePointAt(0)) % 9973;
+    const node = el("span", "cover");
+    node.setAttribute("aria-hidden", "true");
+    node.dataset.tone = file.status === "failed" ? "failed" : seed % 3;
+    for (let i = 0; i < 5; i++) {
+        const bar = el("i");
+        bar.style.height = `${file.status === "failed" ? 4 : 7 + (seed >> i) % 17}px`;
+        node.append(bar);
+    }
+    return node;
+}
+
+function fileRow(file, isNew) {
+    const li = el("li", "file");
+    const info = el("div", "file-info");
+    info.append(el("p", "file-title", file.title));
+    if (file.error) info.append(el("p", "file-meta error", file.error));
+    else info.append(el("p", "file-meta", [file.length, formatDate(file.date)].filter(Boolean).join("  ")));
+
+    const reuse = el("button", "quiet", "Use link");
+    reuse.type = "button";
+    reuse.setAttribute("aria-label", `Use the link for ${file.title}`);
+    reuse.addEventListener("click", () => {
+        if ($("job-action").hidden && $("job-fold").classList.contains("open")) {
+            location.hash = "#convert";
+            return;
+        }
+        resetJob();
+        urlInput.value = file.url;
+        setMessage("Link added. Press Convert to start.");
+        location.hash = "#convert";
+        window.scrollTo({ top: 0, behavior: reducedMotion.matches ? "auto" : "smooth" });
+    });
+
+    li.append(cover(file), info, reuse);
+    if (isNew && !reducedMotion.matches) requestAnimationFrame(() => {
+        li.animate([{ height: 0, opacity: 0 }, { height: `${li.offsetHeight}px`, opacity: 1 }], { duration: 600, easing: GLIDE });
+    });
+    return li;
+}
+
+function note(title, text, action) {
+    const li = el("li", "files-note");
+    li.append(el("p", "file-title", title), el("p", "", text));
+    if (action) {
+        const button = el("button", "quiet", "Try again");
+        button.type = "button";
+        button.addEventListener("click", action);
+        li.append(button);
+    }
+    return li;
+}
+
+function drawHistory(newId) {
+    const query = $("history-search").value.trim().toLowerCase();
+    const status = document.querySelector('input[name="status"]:checked').value;
+    const found = files.filter(f =>
+        f.title.toLowerCase().includes(query) && (status === "all" || f.status === status));
+
+    if (!files.length) {
+        const empty = () => note("No files yet", "Convert a link and it will be listed here.");
+        $("recent-list").replaceChildren(empty());
+        $("history-list").replaceChildren(empty());
+        return;
+    }
+
+    $("recent-list").replaceChildren(...files.slice(0, 4).map(f => fileRow(f, f.id === newId)));
+    $("history-list").replaceChildren(...(found.length
+        ? found.map(f => fileRow(f))
+        : [note("No matches", "Try another title or choose All.")]));
+}
+
+async function loadFiles(newId) {
+    try {
+        files = await RushAPI.getHistory();
+        drawHistory(newId);
+    } catch {
+        for (const id of ["recent-list", "history-list"]) {
+            $(id).replaceChildren(note("Files could not load", "Check your connection.", () => loadFiles()));
+        }
+    }
+}
+
+$("history-search").addEventListener("input", () => drawHistory());
+document.querySelectorAll('input[name="status"]').forEach(input =>
+    input.addEventListener("change", () => drawHistory()));
+
+// ---------------------------------------------------------------- Theme
+
+function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    const input = document.querySelector(`input[name="theme"][value="${theme}"]`);
+    input.checked = true;
+    placeThumb(input.closest(".slider"));
+
+    const ground = theme === "dark" ? "#12131f" : "#eef0f8";
+    document.querySelector('meta[name="theme-color"]').content = ground;
+    if (inTelegram) {
+        try {
+            tg.setHeaderColor(ground);
+            tg.setBackgroundColor(ground);
+        } catch { /* older Telegram versions */ }
+    }
+    Stage.refresh();
+    Heatwave.refresh();
+}
+
+// The new theme spreads in a circle from the choice that was pressed.
+document.querySelectorAll('input[name="theme"]').forEach(input => input.addEventListener("change", async () => {
+    const next = input.value;
+    try { localStorage.setItem("rush-theme", next); } catch { /* private mode */ }
+
+    if (!document.startViewTransition || reducedMotion.matches) {
+        applyTheme(next);
+        return;
+    }
+
+    const box = input.closest("label").getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+
+    try {
+        await document.startViewTransition(() => applyTheme(next)).ready;
+        document.documentElement.animate(
+            { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+            { duration: 650, easing: GLIDE, pseudoElement: "::view-transition-new(root)" }
+        );
+    } catch { /* the theme still changes without the animation */ }
+}));
+
+// ---------------------------------------------------------------- Start
+
+applyTheme(document.documentElement.dataset.theme);
+showView();
+loadFiles();
+if (RushAPI.autoStart && !inTelegram) {
+    urlInput.value = "https://youtu.be/sample-link";
+    runJob(urlInput.value);
+}
