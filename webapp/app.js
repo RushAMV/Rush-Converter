@@ -118,8 +118,7 @@ form.addEventListener("submit", event => {
         return;
     }
 
-    if (inTelegram && RushAPI.SAMPLE) sendToBot(url);
-    else runJob(url);
+    runJob(url);
 });
 
 // ---------------------------------------------------------------- Running job
@@ -195,8 +194,14 @@ async function runJob(url) {
             await wait(reducedMotion.matches ? 0 : 600);
             await loadFiles(id);
         }
-    } catch {
-        drawJob({ title: "Connection lost", status: "failed", error: "The bot did not answer. Check your connection and try again." });
+        } catch (error) {
+        console.error("Rush Converter error:", error);
+
+        drawJob({
+            title: "Request failed",
+            status: "failed",
+            error: error.message || "Unknown error"
+        });
     }
 }
 

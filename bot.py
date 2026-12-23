@@ -1,14 +1,25 @@
 ﻿import asyncio
+import subprocess
 import os
 import re
 import json
 import shutil
 import tempfile
+import hashlib
+import hmac
+import sqlite3
+import time
+import uuid
+from datetime import datetime, timezone
+
+from aiohttp import web
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 from functools import wraps
 
 import yt_dlp
+from mutagen.id3 import ID3, TIT2, TPE1, APIC
+from mutagen.id3 import ID3NoHeaderError
 from dotenv import load_dotenv
 
 from telegram import (
@@ -43,6 +54,22 @@ if not WEBAPP_URL:
     WEBAPP_URL = "https://mailman-gas-jill-moss.trycloudflare.com"
 MAX_DURATION = int(os.getenv("MAX_DURATION", "900"))
 MAX_FILE_SIZE = int(os.getenv("MAX_FILE_SIZE", "45")) * 1024 * 1024
+USER_COOLDOWN_SECONDS = 30
+MAX_CONCURRENT_CONVERSIONS = 2
+
+DATABASE_PATH = Path(__file__).with_name("rush_converter.db")
+API_HOST = "0.0.0.0"
+API_PORT = 8000
+TELEGRAM_INITDATA_MAX_AGE = 86400
+
+WEBAPP_DIR = Path(__file__).with_name("webapp")
+
+api_runner = None
+api_jobs = {}
+api_tasks = set()
+api_user_last_request = {}
+api_active_jobs = set()
+api_semaphore = None
 
 URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
 def owner_only(handler):
@@ -53,12 +80,115 @@ def owner_only(handler):
         if user is None or user.id != OWNER_ID:
             message = update.effective_message
             if message:
-                await message.reply_text("ðŸ”’ This is a private bot.")
+                await message.reply_text("🔒 This is a private bot.")
             return
 
         return await handler(update, context)
 
     return wrapper
+
+
+URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def init_database():
+    with sqlite3.connect(DATABASE_PATH) as connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS conversion_history (
+                id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                length TEXT,
+                date TEXT NOT NULL,
+                status TEXT NOT NULL,
+                error TEXT,
+                url TEXT NOT NULL
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_history_user_date
+            ON conversion_history (user_id, date DESC)
+        """)
+
+    print("Rush Converter database is ready.")
+
+
+def authenticate_telegram(init_data):
+    if not init_data or not TOKEN:
+        return None
+
+    try:
+        parsed = dict(parse_qsl(init_data, keep_blank_values=True))
+        received_hash = parsed.pop("hash", None)
+
+        if not received_hash:
+            return None
+
+        auth_date = int(parsed.get("auth_date", "0"))
+        current_time = time.time()
+
+        if (
+            auth_date <= 0
+            or auth_date > current_time + 60
+            or current_time - auth_date > TELEGRAM_INITDATA_MAX_AGE
+        ):
+            return None
+
+        if not parsed.get("user"):
+            return None
+
+        data_check_string = "\n".join(
+            f"{key}={value}" for key, value in sorted(parsed.items())
+        )
+
+        secret_key = hmac.new(
+            b"WebAppData",
+            TOKEN.encode(),
+            hashlib.sha256,
+        ).digest()
+
+        calculated_hash = hmac.new(
+            secret_key,
+            data_check_string.encode(),
+            hashlib.sha256,
+        ).hexdigest()
+
+        if not hmac.compare_digest(calculated_hash, received_hash):
+            return None
+
+        user_data = json.loads(parsed["user"])
+        user_id = user_data.get("id")
+
+        return int(user_id) if user_id else None
+
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def update_api_job(job_id, **updates):
+    job = api_jobs.get(job_id)
+
+    if job is not None:
+        job.update(updates)
+
+
+def update_api_progress(job_id, message):
+    job = api_jobs.get(job_id)
+
+    if job is None:
+        return
+
+    if "Converting audio" in message:
+        job["status"] = "converting"
+        job["percent"] = 85
+        return
+
+    match = re.search(r"(\d{1,3})%", message)
+
+    if match:
+        percent = min(80, int(match.group(1)))
+        job["status"] = "downloading"
+        job["percent"] = percent
 
 
 def valid_youtube_url(url):
@@ -68,7 +198,222 @@ def valid_youtube_url(url):
     )
 
 
+@web.middleware
+async def telegram_auth_middleware(request, handler):
+    # Only protect API endpoints.
+    # HTML, CSS, JavaScript and other frontend files stay public.
+    if not request.path.startswith("/api/"):
+        return await handler(request)
 
+    init_data = request.headers.get("Authorization", "")
+
+    if init_data.startswith("tma "):
+        init_data = init_data[4:]
+
+    user_id = authenticate_telegram(init_data)
+
+    if not user_id:
+        return web.json_response(
+            {"error": "Unauthorized. Open Rush Converter through Telegram."},
+            status=401,
+        )
+
+    request["user_id"] = user_id
+    return await handler(request)
+
+
+async def api_start_conversion(request):
+    try:
+        data = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return web.json_response(
+            {"error": "Invalid request data."},
+            status=400,
+        )
+
+    url = str(data.get("url", "")).strip()
+
+    if not url or not valid_youtube_url(url):
+        return web.json_response(
+            {"error": "Please provide a valid YouTube URL."},
+            status=400,
+        )
+
+    user_id = request["user_id"]
+    now = time.monotonic()
+    previous = api_user_last_request.get(user_id)
+
+    if previous is not None:
+        remaining = USER_COOLDOWN_SECONDS - (now - previous)
+        if remaining > 0:
+            return web.json_response(
+                {"error": f"Please wait {int(remaining) + 1} seconds."},
+                status=429,
+            )
+
+    if len(api_active_jobs) >= MAX_CONCURRENT_CONVERSIONS:
+        return web.json_response(
+            {"error": "Rush Converter is busy. Try again shortly."},
+            status=429,
+        )
+
+    job_id = str(uuid.uuid4())
+    api_user_last_request[user_id] = now
+    api_active_jobs.add(job_id)
+
+    api_jobs[job_id] = {
+        "id": job_id,
+        "user_id": user_id,
+        "url": url,
+        "title": "Reading the video",
+        "length": None,
+        "status": "received",
+        "percent": 0,
+        "error": None,
+    }
+
+    application = request.app["telegram_application"]
+    task = asyncio.create_task(
+        api_conversion_worker(application, job_id, user_id, url)
+    )
+
+    api_tasks.add(task)
+    task.add_done_callback(api_tasks.discard)
+
+    return web.json_response({"id": job_id}, status=202)
+
+
+async def api_conversion_worker(application, job_id, user_id, url):
+    folder = None
+    title = "Unknown track"
+    history_status = "failed"
+    history_error = None
+
+    try:
+        folder = tempfile.mkdtemp(prefix="rush_api_")
+        loop = asyncio.get_running_loop()
+
+        def report_progress(message):
+            loop.call_soon_threadsafe(
+                update_api_progress, job_id, message
+            )
+
+        audio_path, title, artist, thumbnail_path = await asyncio.to_thread(
+            download_audio, url, folder, report_progress
+        )
+
+        update_api_job(
+            job_id,
+            title=title,
+            status="converting",
+            percent=95,
+        )
+
+        with open(audio_path, "rb") as audio, open(thumbnail_path, "rb") as thumbnail:
+            await application.bot.send_audio(
+                chat_id=user_id,
+                audio=audio,
+                thumbnail=thumbnail,
+                title=title[:64],
+                performer=artist[:64],
+                read_timeout=120,
+                write_timeout=120,
+                connect_timeout=30,
+            )
+
+        history_status = "sent"
+        update_api_job(
+            job_id,
+            title=title,
+            status="sent",
+            percent=100,
+            error=None,
+        )
+
+    except ValueError as error:
+        history_error = str(error)
+
+    except Exception:
+        history_error = "Conversion failed. Try another link or check the bot logs."
+        import traceback
+        traceback.print_exc()
+
+    finally:
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+
+        if history_status == "failed":
+            update_api_job(
+                job_id,
+                title=title,
+                status="failed",
+                error=history_error,
+            )
+
+        date = datetime.now(timezone.utc).isoformat()
+
+        with sqlite3.connect(DATABASE_PATH) as connection:
+            connection.execute(
+                """
+                INSERT INTO conversion_history
+                (id, user_id, title, length, date, status, error, url)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    user_id,
+                    title,
+                    None,
+                    date,
+                    history_status,
+                    history_error,
+                    url,
+                ),
+            )
+
+        api_active_jobs.discard(job_id)
+async def api_get_job(request):
+    job_id = request.match_info["job_id"]
+    user_id = request["user_id"]
+
+    job = api_jobs.get(job_id)
+
+    if job is None or job["user_id"] != user_id:
+        return web.json_response(
+            {"error": "Job not found."},
+            status=404,
+        )
+
+    return web.json_response({
+        "id": job["id"],
+        "title": job.get("title", "Processing your audio"),
+        "length": job.get("length"),
+        "status": job["status"],
+        "percent": job["percent"],
+        "error": job.get("error"),
+    })
+
+
+async def api_get_history(request):
+    user_id = request["user_id"]
+
+    with sqlite3.connect(DATABASE_PATH) as connection:
+        connection.row_factory = sqlite3.Row
+
+        rows = connection.execute(
+            """
+            SELECT id, title, length, date, status, error, url
+            FROM conversion_history
+            WHERE user_id = ?
+            ORDER BY date DESC
+            LIMIT 100
+            """,
+            (user_id,),
+        ).fetchall()
+
+    return web.json_response({
+        "files": [dict(row) for row in rows]
+    })
 
 def download_audio(url, folder, progress_callback=None):
     def duration_filter(info, *, incomplete):
@@ -88,18 +433,17 @@ def download_audio(url, folder, progress_callback=None):
             if total:
                 percent = min(100, int(downloaded / total * 100))
                 size_mb = downloaded / (1024 * 1024)
-
                 progress_callback(
-                    f"ðŸŽµ Rush Converter\n\n"
-                    f"â¬‡ï¸ Downloading audio...\n"
-                    f"{'â–ˆ' * (percent // 10)}"
-                    f"{'â–‘' * (10 - percent // 10)} {percent}%\n\n"
-                    f"ðŸ“¦ Downloaded: {size_mb:.2f} MB"
+                    f"\U0001F3B5 Rush Converter\n\n"
+                    f"\U00002B07 Downloading audio...\n"
+                    f"{'?' * (percent // 10)}"
+                    f"{'?' * (10 - percent // 10)} {percent}%\n\n"
+                    f"\U0001F4E6 Downloaded: {size_mb:.2f} MB"
                 )
 
         elif data["status"] == "finished":
             progress_callback(
-                "ðŸŽ§ Download complete!\n\n"
+                "\U0001F3A7 Download complete!\n\n"
                 "Converting audio to MP3..."
             )
 
@@ -116,20 +460,22 @@ def download_audio(url, folder, progress_callback=None):
         "max_filesize": MAX_FILE_SIZE,
         "match_filter": duration_filter,
         "progress_hooks": [progress_hook],
-        "postprocessors": [{
-    "key": "FFmpegExtractAudio",
-    "preferredcodec": "mp3",
-    "preferredquality": "128",
-}],
-"postprocessor_args": [
-    "-threads", "0",
-    "-preset", "ultrafast",
-],
+        "writethumbnail": True,
+        "postprocessors": [
+            {
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "128",
+            },
+            {
+                "key": "FFmpegThumbnailsConvertor",
+                "format": "jpg",
+            },
+        ],
     }
 
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(url, download=True)
-
         if not info:
             raise ValueError("Could not download this video.")
 
@@ -139,40 +485,129 @@ def download_audio(url, folder, progress_callback=None):
     if not os.path.isfile(mp3_path):
         raise RuntimeError("The MP3 file was not created.")
 
+    video_id = info.get("id")
+    folder_path = Path(folder)
+
+    if not video_id:
+        raise RuntimeError("Could not identify the video thumbnail.")
+
+    candidates = [
+        folder_path / f"{video_id}{ext}"
+        for ext in (".jpg", ".jpeg", ".webp", ".png", ".avif")
+    ]
+    source_thumbnail = next(
+        (candidate for candidate in candidates if candidate.is_file()),
+        None
+    )
+
+    if source_thumbnail is None:
+        raise RuntimeError("YouTube thumbnail was not downloaded.")
+
+    cover_path = folder_path / f"{video_id}_cover.jpg"
+    thumbnail_path = folder_path / f"{video_id}_telegram.jpg"
+
+    result = subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(source_thumbnail),
+            "-frames:v", "1", "-q:v", "2", str(cover_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    if result.returncode != 0 or not cover_path.is_file():
+        raise RuntimeError("Could not convert the cover image.")
+
+    thumbnail_created = False
+
+    for quality in (5, 8, 11, 14, 17, 20):
+        result = subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", str(cover_path),
+                "-frames:v", "1",
+                "-vf", "scale=160:160:force_original_aspect_ratio=decrease",
+                "-q:v", str(quality),
+                str(thumbnail_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        if (
+            result.returncode == 0
+            and thumbnail_path.is_file()
+            and thumbnail_path.stat().st_size < 200 * 1024
+        ):
+            thumbnail_created = True
+            break
+
+    if not thumbnail_created:
+        raise RuntimeError("Could not create a Telegram-compatible thumbnail.")
+
+    artist = (
+        info.get("artist")
+        or info.get("creator")
+        or info.get("uploader")
+        or info.get("channel")
+        or "Unknown Artist"
+    )
+
+    artist = re.sub(r"\\s+-\\s+Topic$", "", artist, flags=re.IGNORECASE).strip()
+
+    title = info.get("track") or info.get("title") or "Audio"
+    title = re.sub(r"^\s*official\b[\s:–-]*", "", title, flags=re.IGNORECASE)
+
+    # Remove promotional labels at the end.
+    title = re.sub(
+        r"\s*[\[(].*?(?:video|audio|visualizer|visualiser|4k|hd).*?[\])]",
+        "",
+        title,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    # Remove repeated artist names from the beginning of the title.
+    while artist and artist.lower() != "unknown artist":
+        cleaned = re.sub(
+            r"^\s*" + re.escape(artist) + r"\s*[-–:|]+\s*",
+            "",
+            title,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        if cleaned == title:
+            break
+        title = cleaned.strip()
+
+    title = re.sub(r"\s+", " ", title).strip(" -–:")
+    if not title:
+        title = "Audio"
+
+    try:
+        tags = ID3(mp3_path)
+    except ID3NoHeaderError:
+        tags = ID3()
+
+    tags.delall("TIT2")
+    tags.delall("TPE1")
+    tags.delall("APIC")
+
+    tags.add(TIT2(encoding=3, text=title))
+    tags.add(TPE1(encoding=3, text=artist))
+    tags.add(
+        APIC(
+            encoding=3,
+            mime="image/jpeg",
+            type=3,
+            desc="Cover",
+            data=cover_path.read_bytes(),
+        )
+    )
+    tags.save(mp3_path)
+
     if os.path.getsize(mp3_path) > MAX_FILE_SIZE:
         raise ValueError("The MP3 is larger than the 45 MB limit.")
 
-    return mp3_path, info.get("title", "Audio")
-
-
-
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    keyboard = [
-        [
-            KeyboardButton(
-                text="🎵 Open Rush Converter",
-                web_app=WebAppInfo(
-    url=WEBAPP_URL
-),
-            )
-        ]
-    ]
-
-    reply_markup = ReplyKeyboardMarkup(
-        keyboard,
-        resize_keyboard=True,
-    )
-
-    await update.message.reply_text(
-        "🎵 Welcome to Rush Converter!\n\n"
-        "Open the Mini App or send me a YouTube link.\n"
-        "Maximum length: 15 minutes.",
-        reply_markup=reply_markup,
-    )
-
-
-
+    return mp3_path, title, artist, str(thumbnail_path)
 
 
 async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -200,11 +635,44 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text("Please send a valid YouTube URL.")
         return
 
-    status = await message.reply_text("â³ Processing your audio...")
-    start_time = asyncio.get_running_loop().time()
-    folder = tempfile.mkdtemp(prefix="musicbots_")
+    user = update.effective_user
+    if user is None:
+        return
+
+    user_id = user.id
+    now = asyncio.get_running_loop().time()
+
+    last_requests = context.application.bot_data.setdefault(
+        "last_requests", {}
+    )
+    active = context.application.bot_data.get("active_conversions", 0)
+
+    previous_request = last_requests.get(user_id)
+    if previous_request is not None:
+        remaining = USER_COOLDOWN_SECONDS - (now - previous_request)
+        if remaining > 0:
+            await message.reply_text(
+                f"Please wait {int(remaining) + 1} seconds before trying again."
+            )
+            return
+
+    if active >= MAX_CONCURRENT_CONVERSIONS:
+        await message.reply_text(
+            "Rush Converter is busy right now. Please try again shortly."
+        )
+        return
+
+    context.application.bot_data["active_conversions"] = active + 1
+    last_requests[user_id] = now
+
+    status = None
+    folder = None
 
     try:
+        status = await message.reply_text("⏳ Processing your audio...")
+        start_time = asyncio.get_running_loop().time()
+        folder = tempfile.mkdtemp(prefix="musicbots_")
+
         await context.bot.send_chat_action(
             chat_id=message.chat_id,
             action=ChatAction.TYPING,
@@ -238,7 +706,7 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             await asyncio.sleep(1)
 
-        audio_path, title = await download_task
+        audio_path, title, artist, thumbnail_path = await download_task
         download_finished = asyncio.get_running_loop().time()
 
         print(
@@ -246,12 +714,14 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"{download_finished - start_time:.2f}s"
         )
 
-        await status.edit_text("ðŸ“¤ Uploading your MP3...")
+        await status.edit_text("📤 Uploading your MP3...")
 
-        with open(audio_path, "rb") as audio:
+        with open(audio_path, "rb") as audio, open(thumbnail_path, "rb") as thumbnail:
             await message.reply_audio(
                 audio=audio,
+                thumbnail=thumbnail,
                 title=title[:64],
+                performer=artist[:64],
                 read_timeout=120,
                 write_timeout=120,
                 connect_timeout=30,
@@ -268,15 +738,89 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await status.delete()
 
     except ValueError as error:
-        await status.edit_text(f"âš ï¸ {error}")
-    except Exception:
-        await status.edit_text(
-            "âŒ Conversion failed. Try another link or check the bot logs."
-        )
-        raise
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        if status is not None:
+            await status.edit_text(f"⚠️ {error}")
 
+    except Exception:
+        if status is not None:
+            await status.edit_text(
+                "❌ Conversion failed. Try another link or check the bot logs."
+            )
+        raise
+
+    finally:
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+
+        context.application.bot_data["active_conversions"] = max(
+            0,
+            context.application.bot_data.get("active_conversions", 1) - 1,
+        )
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [
+        [
+            KeyboardButton(
+                text="🎵 Open Rush Converter",
+                web_app=WebAppInfo(
+    url=WEBAPP_URL
+),
+            )
+        ]
+    ]
+
+    reply_markup = ReplyKeyboardMarkup(
+        keyboard,
+        resize_keyboard=True,
+    )
+
+    await update.message.reply_text(
+        "🎵 Welcome to Rush Converter!\n\n"
+        "Open the Mini App or send me a YouTube link.\n"
+        "Maximum length: 15 minutes.",
+        reply_markup=reply_markup,
+    )
+
+
+
+
+
+
+async def start_api(application):
+    init_database()
+
+    api = web.Application(middlewares=[telegram_auth_middleware])
+    api["telegram_application"] = application
+
+    api.router.add_post("/api/convert", api_start_conversion)
+    api.router.add_get("/api/jobs/{job_id}", api_get_job)
+    api.router.add_get("/api/history", api_get_history)
+
+    api.router.add_get(
+        "/",
+        lambda request: web.FileResponse(WEBAPP_DIR / "index.html"),
+    )
+
+    api.router.add_static("/", WEBAPP_DIR, show_index=False)
+
+    runner = web.AppRunner(api)
+    await runner.setup()
+
+    site = web.TCPSite(runner, API_HOST, API_PORT)
+    await site.start()
+
+    application.bot_data["api_runner"] = runner
+
+    print(f"Rush Converter API is running on port {API_PORT}.")
+
+
+async def stop_api(application):
+    runner = application.bot_data.get("api_runner")
+
+    if runner is not None:
+        await runner.cleanup()
+
+    print("Rush Converter API stopped.")
 
 
 def main():
@@ -286,23 +830,29 @@ def main():
     if OWNER_ID == 0:
         raise RuntimeError("TELEGRAM_OWNER_ID is missing from .env")
 
-    app = Application.builder().token(TOKEN).build()
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .post_init(start_api)
+        .post_shutdown(stop_api)
+        .build()
+    )
 
     app.add_handler(
-        CommandHandler("start", owner_only(start))
+        CommandHandler("start", start)
     )
 
     app.add_handler(
         MessageHandler(
             filters.StatusUpdate.WEB_APP_DATA,
-            owner_only(handle_link),
+            handle_link,
         )
     )
 
     app.add_handler(
         MessageHandler(
             filters.TEXT & ~filters.COMMAND,
-            owner_only(handle_link),
+            handle_link,
         )
     )
 

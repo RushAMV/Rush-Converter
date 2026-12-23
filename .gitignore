@@ -23,3 +23,14 @@ webapp/*_before_*.js
 webapp/*_before_*.html
 webapp/*_before_*.css
 webapp/*.bak
+
+# Local project settings and backups
+.rushconverter/
+.vscode/
+backup_before_api/
+bot.py.before-*
+bot_before_thumbnail_fix.py
+project_inspection.txt
+rush_converter.db
+Start-MusicBots.ps1
+Stop-MusicBots.ps1
