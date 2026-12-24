@@ -923,7 +923,24 @@ def download_audio(url, folder, progress_callback=None):
 
     options = {
         "format": "140/bestaudio[ext=m4a]/bestaudio",
-        "js_runtimes": {"deno": {}},
+        "js_runtimes": {
+    "deno": {
+        "path": str(Path(__file__).with_name(".deno") / "bin" / "deno"),
+    },
+},
+"extractor_args": {
+    "youtubepot-bgutilscript": {
+        "server_home": [
+            str(
+                Path(__file__).with_name("bgutil-ytdlp-pot-provider")
+                / "server"
+            )
+        ],
+    },
+    "youtube": {
+        "player_client": ["mweb"],
+    },
+},
         "outtmpl": str(Path(folder) / "%(id)s.%(ext)s"),
         "noplaylist": True,
         "quiet": True,
