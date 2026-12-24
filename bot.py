@@ -1315,6 +1315,10 @@ def main():
     app = (
         Application.builder()
         .token(TOKEN)
+        .connect_timeout(20)
+        .read_timeout(30)
+        .get_updates_connect_timeout(20)
+        .get_updates_read_timeout(30)
         .post_init(start_api)
         .post_shutdown(stop_api)
         .build()
@@ -1339,7 +1343,7 @@ def main():
     )
 
     print("Rush Converter Personal Edition is running.")
-    app.run_polling()
+    app.run_polling(bootstrap_retries=5)
 
 
 if __name__ == "__main__":
