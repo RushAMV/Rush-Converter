@@ -920,8 +920,10 @@ def download_audio(url, folder, progress_callback=None):
                 "\U0001F3A7 Download complete!\n\n"
                 "Converting audio to MP3..."
             )
-
-    options = {"cookiefile": "/etc/secrets/youtube.com_cookies",
+    cookie_source = Path("/etc/secrets/youtube.com_cookies")
+cookie_copy = Path(folder) / "youtube_cookies.txt"
+shutil.copy2(cookie_source, cookie_copy)
+    options = {"cookiefile": str(cookie_copy),
         "format": "140/bestaudio[ext=m4a]/bestaudio",
         "js_runtimes": {
             "deno": {
