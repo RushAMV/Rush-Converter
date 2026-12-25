@@ -947,7 +947,31 @@ def download_audio(url, folder, progress_callback=None):
         "fragment_retries": 3,
         "max_filesize": MAX_FILE_SIZE,
         "match_filter": duration_filter,
-        "progress_hooks": [progress_hook],
+       
+    def progress_hook(data):
+        if not progress_callback:
+            return
+
+        if data["status"] == "downloading":
+            downloaded = data.get("downloaded_bytes", 0)
+            total = data.get("total_bytes") or data.get("total_bytes_estimate")
+
+            if total:
+                percent = min(100, int(downloaded / total * 100))
+                size_mb = downloaded / (1024 * 1024)
+
+                progress_callback(
+                    f"🎵 Rush Converter\n\n"
+                    f"⬇ Downloading audio...\n"
+                    f"{'█' * (percent // 10)}"
+                    f"{'░' * (10 - percent // 10)} {percent}%\n\n"
+                    f"Downloaded: {size_mb:.1f} MB"
+                )
+    cookie_source = Path("/etc/secrets/youtube.com_cookies")
+    cookie_copy = Path(folder) / "youtube_cookies.txt"
+    shutil.copy2(cookie_source, cookie_copy)
+
+    options = {
         "writethumbnail": True,
         "postprocessors": [
             {
