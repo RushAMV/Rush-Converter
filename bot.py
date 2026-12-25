@@ -912,27 +912,13 @@ def download_audio(url, folder, progress_callback=None):
                     f"\U00002B07 Downloading audio...\n"
                     f"{'?' * (percent // 10)}"
                     f"{'?' * (10 - percent // 10)} {percent}%\n\n"
-                    f"\U0001F4E6 Downloaded: {size_mb:.2f} MB"
-                )
+                        cookie_source = Path("/etc/secrets/youtube.com_cookies")
+    cookie_copy = Path(folder) / "youtube_cookies.txt"
+    shutil.copy2(cookie_source, cookie_copy)
 
-        elif data["status"] == "finished":
-            progress_callback(
-                "\U0001F3A7 Download complete!\n\n"
-                "Converting audio to MP3..."
-            )
-    cookie_source = Path("/etc/secrets/youtube.com_cookies")
-cookie_copy = Path(folder) / "youtube_cookies.txt"
-shutil.copy2(cookie_source, cookie_copy)
-    options = {"cookiefile": str(cookie_copy),
+    options = {
+        "cookiefile": str(cookie_copy),
         "format": "140/bestaudio[ext=m4a]/bestaudio",
-        "js_runtimes": {
-            "deno": {
-                "path": str(Path(__file__).with_name(".deno") / "bin" / "deno"),
-            },
-        },
-        "extractor_args": {
-            "youtubepot-bgutilscript": {
-                "server_home": [
                     str(
                         Path(__file__).with_name("bgutil-ytdlp-pot-provider")
                         / "server"
