@@ -921,7 +921,7 @@ def download_audio(url, folder, progress_callback=None):
                 "Converting audio to MP3..."
             )
 
-    options = {
+    options = {"cookiefile": "/etc/secrets/youtube.com_cookies (1)",
         "format": "140/bestaudio[ext=m4a]/bestaudio",
         "js_runtimes": {
             "deno": {
