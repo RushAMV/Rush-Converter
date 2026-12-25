@@ -889,6 +889,7 @@ async def api_get_history(request):
         "files": [dict(row) for row in rows]
     })
 
+
 def download_audio(url, folder, progress_callback=None):
     def duration_filter(info, *, incomplete):
         duration = info.get("duration")
@@ -896,58 +897,6 @@ def download_audio(url, folder, progress_callback=None):
             return "That video is longer than the 15-minute limit."
         return None
 
-    def progress_hook(data):
-        if not progress_callback:
-            return
-
-        if data["status"] == "downloading":
-            downloaded = data.get("downloaded_bytes", 0)
-            total = data.get("total_bytes") or data.get("total_bytes_estimate")
-
-            if total:
-                percent = min(100, int(downloaded / total * 100))
-                size_mb = downloaded / (1024 * 1024)
-                progress_callback(
-                    f"\U0001F3B5 Rush Converter\n\n"
-                    f"\U00002B07 Downloading audio...\n"
-                    f"{'?' * (percent // 10)}"
-                    f"{'?' * (10 - percent // 10)} {percent}%\n\n"
-                        cookie_source = Path("/etc/secrets/youtube.com_cookies")
-    cookie_copy = Path(folder) / "youtube_cookies.txt"
-    shutil.copy2(cookie_source, cookie_copy)
-
-        options = {
-        "cookiefile": str(cookie_copy),
-        "format": "140/bestaudio[ext=m4a]/bestaudio",
-        "js_runtimes": {
-            "deno": {
-                "path": str(Path(__file__).with_name(".deno") / "bin" / "deno"),
-            },
-        },
-        "extractor_args": {
-            "youtubepot-bgutilscript": {
-                "server_home": [
-                    str(
-                        Path(__file__).with_name("bgutil-ytdlp-pot-provider")
-                        / "server"
-                    )
-                ],
-            },
-            "youtube": {
-                "player_client": ["mweb", "tv", "web_safari"],
-            },
-        },
-        "outtmpl": str(Path(folder) / "%(id)s.%(ext)s"),
-        "noplaylist": True,
-        "verbose": True,
-        "quiet": False,
-        "no_warnings": False,
-        "socket_timeout": 30,
-        "retries": 3,
-        "fragment_retries": 3,
-        "max_filesize": MAX_FILE_SIZE,
-        "match_filter": duration_filter,
-       
     def progress_hook(data):
         if not progress_callback:
             return
