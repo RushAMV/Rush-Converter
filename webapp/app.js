@@ -162,6 +162,7 @@ function drawJob(job) {
     $("job-progress").setAttribute("aria-valuenow", job.percent || 0);
 
     $("job-action").hidden = !finished;
+    $("job-another").hidden = !readyToDownload;
 
     setText(
         "job-action",
@@ -251,6 +252,11 @@ $("job-action").addEventListener("click", () => {
     } else {
         urlInput.focus({ preventScroll: true });
     }
+});
+
+$("job-another").addEventListener("click", () => {
+    resetJob();
+    urlInput.focus({ preventScroll: true });
 });
 
 // ---------------------------------------------------------------- Files

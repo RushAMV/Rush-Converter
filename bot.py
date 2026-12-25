@@ -243,9 +243,12 @@ def update_api_progress(job_id, message):
 
 def valid_youtube_url(url):
     host = (urlparse(url).hostname or "").lower()
-    return host == "youtu.be" or host.endswith(
-        ("youtube.com", "youtube-nocookie.com")
+    return host == "youtu.be" or any(
+        host == domain or host.endswith("." + domain)
+        for domain in ("youtube.com", "youtube-nocookie.com")
     )
+
+
 def hash_session_token(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -660,6 +663,10 @@ async def api_conversion_worker(application, job_id, owner_id, url):
             job["download_path"] = audio_path
             job["folder_path"] = folder
             job["expires_at"] = time.time() + WEBSITE_DOWNLOAD_RETENTION
+            # Delete the MP3 once the download link has expired.
+            loop.call_later(
+                WEBSITE_DOWNLOAD_RETENTION, shutil.rmtree, folder, True
+            )
 
             history_status = "sent"
 
@@ -916,12 +923,16 @@ def download_audio(url, folder, progress_callback=None):
                     f"{'░' * (10 - percent // 10)} {percent}%\n\n"
                     f"Downloaded: {size_mb:.1f} MB"
                 )
-            cookie_source = Path("/etc/secrets/youtube.com_cookies.txt")
+
+    # The cookie file only exists on the server; run without it elsewhere.
+    cookie_source = Path("/etc/secrets/youtube.com_cookies.txt")
     cookie_copy = Path(folder) / "youtube_cookies.txt"
-    shutil.copy2(cookie_source, cookie_copy)
+    has_cookies = cookie_source.is_file()
+    if has_cookies:
+        shutil.copy2(cookie_source, cookie_copy)
 
     options = {
-        "cookiefile": str(cookie_copy),
+        **({"cookiefile": str(cookie_copy)} if has_cookies else {}),
         "format": "140/bestaudio[ext=m4a]/bestaudio",
         "js_runtimes": {
             "deno": {"path": str(Path(__file__).with_name(".deno") / "bin" / "deno")},
@@ -930,7 +941,7 @@ def download_audio(url, folder, progress_callback=None):
             "youtubepot-bgutilscript": {
                 "server_home": [str(Path(__file__).with_name("bgutil-ytdlp-pot-provider") / "server")],
             },
-            "youtube": {"player_client": ["mweb", "tv", "web_safari"]},
+            "youtube": {"player_client": ["default", "mweb"]},
         },
         "outtmpl": str(Path(folder) / "%(id)s.%(ext)s"),
         "noplaylist": True,
@@ -1026,7 +1037,7 @@ def download_audio(url, folder, progress_callback=None):
         or "Unknown Artist"
     )
 
-    artist = re.sub(r"\\s+-\\s+Topic$", "", artist, flags=re.IGNORECASE).strip()
+    artist = re.sub(r"\s+-\s+Topic$", "", artist, flags=re.IGNORECASE).strip()
 
     title = info.get("track") or info.get("title") or "Audio"
     title = re.sub(r"^\s*official\b[\s:–-]*", "", title, flags=re.IGNORECASE)
