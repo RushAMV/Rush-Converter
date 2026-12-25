@@ -916,11 +916,11 @@ def download_audio(url, folder, progress_callback=None):
                     f"{'░' * (10 - percent // 10)} {percent}%\n\n"
                     f"Downloaded: {size_mb:.1f} MB"
                 )
-    cookie_source = Path("/etc/secrets/youtube.com_cookies.txt")
+            cookie_source = Path("/etc/secrets/youtube.com_cookies.txt")
     cookie_copy = Path(folder) / "youtube_cookies.txt"
     shutil.copy2(cookie_source, cookie_copy)
 
-        options = {
+    options = {
         "cookiefile": str(cookie_copy),
         "format": "140/bestaudio[ext=m4a]/bestaudio",
         "js_runtimes": {
